@@ -52,7 +52,7 @@ export interface Snapshot {
 
 /** The model's stated constants: the dashboard prints them and the detail view shows each factor. */
 export const MODEL = {
-  version: 'peerline-2',
+  version: 'peerline-3',
   launch_discount: 0.85,
   growth_weight: 0.35,
   growth_floor: -50,
@@ -88,8 +88,12 @@ export interface BoardRow {
   watchlist: boolean;
   age_days: number | null;
   implied_value_usd: number;
+  implied_low_usd: number;
+  implied_high_usd: number;
   model: {
     peer_multiple: number;
+    peer_p25: number;
+    peer_p75: number;
     peer_count: number;
     peer_basis: string;
     launch_discount: number;
@@ -98,7 +102,8 @@ export interface BoardRow {
     breadth_multiplier: number;
   };
   farm_steps: string[];
-  readiness: { score: number; label: 'High' | 'Building' | 'Early' };
+  farm_schedule: { week: string; action: string; cost_usd: number; minutes: number }[];
+  readiness: { score: number; label: 'High' | 'Building' | 'Early'; components: { track: number; momentum: number; scale: number; breadth: number } };
   risk_flags: string[];
   farm_cost: {
     capital_usd: number;
@@ -137,6 +142,14 @@ export interface RadarData {
   early_size: number;
   live_size: number;
   global_peer_multiple: number;
+  insights: {
+    total_implied_usd: number;
+    median_implied_usd: number;
+    readiness_counts: { High: number; Building: number; Early: number };
+    flagged_count: number;
+    top_momentum: { slug: string; name: string; change_7d: number } | null;
+    largest_early_gem: { slug: string; name: string; implied_value_usd: number } | null;
+  };
   categories: { category: string; count: number; median_implied_usd: number; top_slug: string }[];
   rows: RadarRow[];
   live: LiveRow[];
@@ -194,8 +207,27 @@ function median(values: number[]): number {
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
-/** What the market pays per TVL dollar, per category and globally, from the snapshot's live set. */
-export function peerMultiples(snapshot: Snapshot): { byCategory: Map<string, { multiple: number; count: number }>; global: number; globalCount: number } {
+/** A percentile of a non-empty list: linear interpolation on the sorted values. */
+function percentile(values: number[], q: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const at = (sorted.length - 1) * q;
+  const lo = Math.floor(at);
+  const hi = Math.ceil(at);
+  return lo === hi ? sorted[lo]! : sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (at - lo);
+}
+
+/**
+ * What the market pays per TVL dollar, per category and globally, from the snapshot's live
+ * set: the median is the model's multiple, and the 25th and 75th percentiles bound the value
+ * range, so every implied value ships with the spread of the evidence behind it.
+ */
+export function peerMultiples(snapshot: Snapshot): {
+  byCategory: Map<string, { multiple: number; count: number; p25: number; p75: number }>;
+  global: number;
+  globalCount: number;
+  globalP25: number;
+  globalP75: number;
+} {
   const ratios = new Map<string, number[]>();
   const all: number[] = [];
   for (const p of snapshot.protocols) {
@@ -208,24 +240,37 @@ export function peerMultiples(snapshot: Snapshot): { byCategory: Map<string, { m
       ratios.set(p.category, list);
     }
   }
-  const byCategory = new Map<string, { multiple: number; count: number }>();
+  const byCategory = new Map<string, { multiple: number; count: number; p25: number; p75: number }>();
   for (const [category, list] of ratios) {
     if (list.length >= MODEL.peer_min_count) {
-      byCategory.set(category, { multiple: clamp(median(list), MODEL.multiple_min, MODEL.multiple_max), count: list.length });
+      byCategory.set(category, {
+        multiple: clamp(median(list), MODEL.multiple_min, MODEL.multiple_max),
+        count: list.length,
+        p25: clamp(percentile(list, 0.25), MODEL.multiple_min, MODEL.multiple_max),
+        p75: clamp(percentile(list, 0.75), MODEL.multiple_min, MODEL.multiple_max),
+      });
     }
   }
-  return { byCategory, global: clamp(median(all), MODEL.multiple_min, MODEL.multiple_max), globalCount: all.length };
+  return {
+    byCategory,
+    global: clamp(median(all), MODEL.multiple_min, MODEL.multiple_max),
+    globalCount: all.length,
+    globalP25: clamp(percentile(all, 0.25), MODEL.multiple_min, MODEL.multiple_max),
+    globalP75: clamp(percentile(all, 0.75), MODEL.multiple_min, MODEL.multiple_max),
+  };
 }
 
-/** One protocol's factors and implied value under the peerline-2 model. */
+/** One protocol's factors and implied value under the peerline model, with its value range. */
 export function impliedValue(
   p: SnapshotProtocol,
   asOf: string,
   peers: ReturnType<typeof peerMultiples>,
-): { implied: number; age: number | null; model: BoardRow['model'] } {
+): { implied: number; impliedLow: number; impliedHigh: number; age: number | null; model: BoardRow['model'] } {
   const age = ageDays(asOf, p.listed_at);
   const peer = p.category !== null ? peers.byCategory.get(p.category) : undefined;
   const peerMultiple = peer?.multiple ?? peers.global;
+  const peerP25 = peer?.p25 ?? peers.globalP25;
+  const peerP75 = peer?.p75 ?? peers.globalP75;
   const peerCount = peer?.count ?? peers.globalCount;
   const peerBasis = peer !== undefined ? `median of ${peerCount} traded ${p.category} peers` : `global median of ${peerCount} traded protocols (too few ${p.category ?? 'uncategorised'} peers)`;
   const growthPct = clamp(typeof p.change_7d === 'number' && Number.isFinite(p.change_7d) ? p.change_7d : 0, MODEL.growth_floor, MODEL.growth_cap);
@@ -233,12 +278,17 @@ export function impliedValue(
   const effectiveAge = age ?? MODEL.unknown_age_days;
   const trackMult = MODEL.track_floor + (Math.min(Math.max(effectiveAge, 0), MODEL.track_days) / MODEL.track_days) * MODEL.track_range;
   const breadthMult = 1 + MODEL.breadth_step * Math.min(Math.max(p.chains.length - 1, 0), MODEL.breadth_max_extra_chains);
-  const implied = Math.max(1, Math.round(p.tvl_usd * peerMultiple * MODEL.launch_discount * growthMult * trackMult * breadthMult));
+  const rest = MODEL.launch_discount * growthMult * trackMult * breadthMult;
+  const implied = Math.max(1, Math.round(p.tvl_usd * peerMultiple * rest));
   return {
     implied,
+    impliedLow: Math.max(1, Math.round(p.tvl_usd * peerP25 * rest)),
+    impliedHigh: Math.max(1, Math.round(p.tvl_usd * peerP75 * rest)),
     age,
     model: {
       peer_multiple: round4(peerMultiple),
+      peer_p25: round4(peerP25),
+      peer_p75: round4(peerP75),
       peer_count: peerCount,
       peer_basis: peerBasis,
       launch_discount: MODEL.launch_discount,
@@ -257,7 +307,7 @@ export function impliedValue(
  * rare on this snapshot (4 of 198): a high score should mean something. Every input is the
  * snapshot's own.
  */
-export function readinessFor(p: SnapshotProtocol, age: number | null): { score: number; label: 'High' | 'Building' | 'Early' } {
+export function readinessFor(p: SnapshotProtocol, age: number | null): BoardRow['readiness'] {
   const effectiveAge = age ?? MODEL.unknown_age_days;
   const track = (Math.min(effectiveAge, 1095) / 1095) * 45;
   const growth = typeof p.change_7d === 'number' && Number.isFinite(p.change_7d) ? p.change_7d : 0;
@@ -265,7 +315,11 @@ export function readinessFor(p: SnapshotProtocol, age: number | null): { score: 
   const scale = clamp((Math.log10(Math.max(p.tvl_usd, 1)) - Math.log10(5_000_000)) / (Math.log10(1_000_000_000) - Math.log10(5_000_000)), 0, 1) * 15;
   const breadth = (Math.min(p.chains.length, 6) / 6) * 15;
   const score = Math.round(track + momentum + scale + breadth);
-  return { score, label: score >= 70 ? 'High' : score >= 45 ? 'Building' : 'Early' };
+  return {
+    score,
+    label: score >= 70 ? 'High' : score >= 45 ? 'Building' : 'Early',
+    components: { track: Math.round(track), momentum: Math.round(momentum), scale: Math.round(scale), breadth: Math.round(breadth) },
+  };
 }
 
 /** Honest cautions a reader should see before farming: derived only from the protocol's record. */
@@ -321,6 +375,22 @@ export function farmCostFor(p: SnapshotProtocol, age: number | null): BoardRow['
     hold_days: hold,
     total_cost_usd: capital + gas + weeklyGas * weeks,
   };
+}
+
+/**
+ * The farm plan as a week-by-week schedule: week 1 sets up and opens the position, the middle
+ * weeks repeat the qualifying action, and the final week reviews the hold and checks for a
+ * points or snapshot announcement. Costs and minutes match the farm cost's own figures.
+ */
+export function farmScheduleFor(p: SnapshotProtocol, age: number | null): BoardRow['farm_schedule'] {
+  const cost = farmCostFor(p, age);
+  const weeks = Math.ceil(cost.hold_days / 7);
+  const chain = chainOf(p);
+  return [
+    { week: 'Week 1', action: `Fund the fresh wallet on ${chain}, approve, and open the $${cost.capital_usd} position from the farm plan.`, cost_usd: cost.capital_usd + cost.setup_gas_usd, minutes: 25 },
+    { week: weeks > 2 ? `Weeks 2-${weeks - 1}` : 'Week 2', action: `One qualifying action a week (top-up, swap, borrow-repay or vote), and a five-minute check of ${p.name}'s own announcements.`, cost_usd: cost.weekly_gas_usd, minutes: cost.weekly_minutes },
+    { week: `Week ${weeks}`, action: `Hold review: confirm the position still counts, screenshot the position page, and check for a points season or snapshot notice before deciding to exit.`, cost_usd: 0, minutes: 15 },
+  ];
 }
 
 /** The category's core farming action, in words a reader can follow without a glossary. */
@@ -384,8 +454,8 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
   const scored = snapshot.protocols
     .filter(isGenuinePreToken)
     .map((p) => {
-      const { implied, age, model } = impliedValue(p, snapshot.as_of, peers);
-      return { p, implied, age, model };
+      const { implied, impliedLow, impliedHigh, age, model } = impliedValue(p, snapshot.as_of, peers);
+      return { p, implied, impliedLow, impliedHigh, age, model };
     });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -404,8 +474,11 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
     watchlist: watch.has(s.p.slug),
     age_days: s.age,
     implied_value_usd: s.implied,
+    implied_low_usd: s.impliedLow,
+    implied_high_usd: s.impliedHigh,
     model: s.model,
     farm_steps: farmSteps(s.p, s.age),
+    farm_schedule: farmScheduleFor(s.p, s.age),
     readiness: readinessFor(s.p, s.age),
     risk_flags: riskFlagsFor(s.p, s.age),
     farm_cost: farmCostFor(s.p, s.age),
@@ -465,6 +538,26 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     early_size: board.filter((r) => !r.watchlist).length,
     live_size: live.length,
     global_peer_multiple: round4(peers.global),
+    insights: {
+      total_implied_usd: board.reduce((sum, r) => sum + r.implied_value_usd, 0),
+      median_implied_usd: Math.round(median(board.map((r) => r.implied_value_usd))),
+      readiness_counts: {
+        High: board.filter((r) => r.readiness.label === 'High').length,
+        Building: board.filter((r) => r.readiness.label === 'Building').length,
+        Early: board.filter((r) => r.readiness.label === 'Early').length,
+      },
+      flagged_count: board.filter((r) => r.risk_flags.length > 0).length,
+      top_momentum: (() => {
+        const movers = board.filter((r) => r.change_7d !== null && r.change_7d <= 200 && r.tvl_usd >= 10_000_000).sort((a, b) => (b.change_7d ?? 0) - (a.change_7d ?? 0));
+        const top = movers[0];
+        return top !== undefined && top.change_7d !== null ? { slug: top.slug, name: top.name, change_7d: top.change_7d } : null;
+      })(),
+      largest_early_gem: (() => {
+        const gems = board.filter((r) => !r.watchlist && r.tvl_usd < snapshot.floor_usd && r.change_7d !== null && r.change_7d >= 3);
+        const top = gems[0];
+        return top !== undefined ? { slug: top.slug, name: top.name, implied_value_usd: top.implied_value_usd } : null;
+      })(),
+    },
     categories: categorySummary(board),
     rows: board,
     live,

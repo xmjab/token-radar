@@ -18,6 +18,7 @@
     chain: params.get('chain') || '',
     watch: params.get('watch') === '1',
     preset: params.get('preset') || '',
+    compare: [],
     sortKey: 'rank',
     sortDir: 1,
     detail: params.get('view') === 'detail' ? params.get('slug') : null,
@@ -108,7 +109,22 @@
     return '<section class="model-strip"><h2>How the ranking works — model ' + esc(DATA.model_version) + '</h2>' +
       '<p>Every protocol in the snapshot (758) is audited. The board ranks the 198 that pass the genuine pre-token test: they record no token, and are not a wrapped, staked or bridged product of one that trades. ' +
       'Implied value = <code>TVL x peer multiple x 0.85 launch discount x growth x track x breadth</code>. The peer multiple is the median market-cap/TVL of the traded protocols in the same category, measured from this snapshot (global median x' + DATA.global_peer_multiple + '), so a lending market and a DEX are not priced with the same ruler. ' +
-      'Each row also carries a <strong>launch-readiness score</strong> (how due a launch looks, 0-100, from track record, momentum, scale and breadth), the <strong>full cost of farming it</strong>, and any <strong>risk flags</strong> its record earns. Click any row for the factor breakdown and its farm plan.</p></section>';
+      'Each row also carries a <strong>launch-readiness score</strong> (how due a launch looks, 0-100, from track record, momentum, scale and breadth), a <strong>value range</strong> from the peer set\'s 25th to 75th percentile, the <strong>full cost of farming it</strong>, and any <strong>risk flags</strong> its record earns. Click any row for the factor breakdown, its week-by-week farm schedule, and to compare it against two others.</p></section>';
+  }
+
+  function insightsPanel() {
+    var ins = DATA.insights;
+    var rc = ins.readiness_counts;
+    function stat(label, value, sub) {
+      return '<div class="stat"><span class="stat-label">' + label + '</span><span class="stat-value">' + value + '</span><span class="stat-sub">' + sub + '</span></div>';
+    }
+    var html = '<section class="insights" aria-label="Radar insights">' +
+      stat('Board implied value, total', money(ins.total_implied_usd), 'across all ' + DATA.board_size + ' ranked protocols') +
+      stat('Median implied value', money(ins.median_implied_usd), 'half the board sits above this') +
+      stat('Readiness split', rc.High + ' High · ' + rc.Building + ' Building', rc.Early + ' Early · ' + ins.flagged_count + ' rows carry a risk flag');
+    if (ins.top_momentum) html += stat('Top momentum (TVL over $10M)', esc(ins.top_momentum.name), pct(ins.top_momentum.change_7d) + ' TVL in 7 days');
+    if (ins.largest_early_gem) html += stat('Largest early gem', esc(ins.largest_early_gem.name), money(ins.largest_early_gem.implied_value_usd) + ' implied, below the watchlist floor');
+    return html + '</section>';
   }
 
   function categoryStrip() {
@@ -141,7 +157,7 @@
       var arrow = state.sortKey === k ? (state.sortDir === 1 ? ' ↑' : ' ↓') : '';
       return '<th class="' + (cls || '') + (state.sortKey === k ? ' sorted' : '') + '" data-sort="' + k + '">' + label + arrow + '</th>';
     }
-    var html = modelStrip() + categoryStrip() + presetRow();
+    var html = modelStrip() + insightsPanel() + categoryStrip() + presetRow();
     html += '<div class="controls">' +
       '<input type="search" id="q" placeholder="Search name or slug…" value="' + esc(state.q) + '">' +
       '<select id="cat"><option value="">All categories</option>' + categories().map(function (c) {
@@ -169,13 +185,56 @@
           '<td class="num ' + (r.change_7d == null ? '' : r.change_7d >= 0 ? 'pos' : 'neg') + '">' + pct(r.change_7d) + '</td>' +
           '<td class="num">' + readinessChip(r) + '</td>' +
           '<td class="num hide-s">$' + r.farm_cost.total_cost_usd + '<span class="pslug">$' + r.farm_cost.capital_usd + ' capital · ' + r.farm_cost.hold_days + 'd hold</span></td>' +
-          '<td class="num implied">' + money(r.implied_value_usd) + '</td></tr>';
+          '<td class="num implied">' + money(r.implied_value_usd) + '<span class="pslug">range ' + money(r.implied_low_usd) + '–' + money(r.implied_high_usd) + '</span></td></tr>';
       });
       html += '</tbody></table>';
     }
     html += liveStrip();
+    if (state.compare.length > 0) {
+      html += '<div class="tray"><span>Comparing: ' + state.compare.map(function (s) {
+        var rr = null;
+        DATA.rows.forEach(function (x) { if (x.slug === s) rr = x; });
+        return '<strong>' + esc(rr ? rr.name : s) + '</strong>';
+      }).join(' · ') + '</span>' +
+        '<button class="tray-go" id="trayGo"' + (state.compare.length < 2 ? ' disabled' : '') + '>Compare ' + state.compare.length + ' side by side</button>' +
+        '<button class="tray-clear" id="trayClear">Clear</button></div>';
+    }
     app.innerHTML = html;
     bindBoard();
+    var go = document.getElementById('trayGo');
+    if (go) go.addEventListener('click', compareView);
+    var clear = document.getElementById('trayClear');
+    if (clear) clear.addEventListener('click', function () { state.compare = []; boardView(); });
+  }
+
+  function compareView() {
+    var rows = state.compare.map(function (s) {
+      var rr = null;
+      DATA.rows.forEach(function (x) { if (x.slug === s) rr = x; });
+      return rr;
+    }).filter(Boolean);
+    if (rows.length < 2) { boardView(); return; }
+    function line(label, fn) {
+      return '<tr><th>' + label + '</th>' + rows.map(function (r) { return '<td>' + fn(r) + '</td>'; }).join('') + '</tr>';
+    }
+    var html = '<section class="detail"><button class="back" id="back">← Back to the board</button>' +
+      '<h2>Side by side</h2><p class="sub">The same model, the same snapshot — where these protocols differ.</p>' +
+      '<table class="compare"><thead><tr><th></th>' + rows.map(function (r) { return '<th>' + esc(r.name) + (r.watchlist ? '<span class="badge">WATCHLIST</span>' : '') + '</th>'; }).join('') + '</tr></thead><tbody>' +
+      line('Rank', function (r) { return '#' + r.rank + ' of ' + DATA.board_size; }) +
+      line('Category', function (r) { return esc(r.category || '—'); }) +
+      line('TVL', function (r) { return money(r.tvl_usd); }) +
+      line('TVL change, 7 days', function (r) { return pct(r.change_7d); }) +
+      line('Implied value', function (r) { return '<strong>' + money(r.implied_value_usd) + '</strong>'; }) +
+      line('Value range (peer p25–p75)', function (r) { return money(r.implied_low_usd) + ' – ' + money(r.implied_high_usd); }) +
+      line('Peer multiple', function (r) { return 'x' + r.model.peer_multiple + ' (' + r.model.peer_count + ' peers)'; }) +
+      line('Launch readiness', function (r) { return r.readiness.score + ' / 100 · ' + r.readiness.label; }) +
+      line('No-token track', function (r) { return ageText(r.age_days); }) +
+      line('Chains', function (r) { return r.chains.length; }) +
+      line('Cost to farm', function (r) { return '$' + r.farm_cost.total_cost_usd + ' all-in, ' + r.farm_cost.hold_days + '-day hold'; }) +
+      line('Risk flags', function (r) { return r.risk_flags.length === 0 ? 'none' : esc(r.risk_flags.join('; ')); }) +
+      '</tbody></table></section>';
+    app.innerHTML = html;
+    document.getElementById('back').addEventListener('click', function () { boardView(); window.scrollTo(0, 0); });
   }
 
   function liveStrip() {
@@ -204,6 +263,7 @@
       '<p class="sub">' + esc(r.slug) + ' · rank #' + r.rank + ' of ' + DATA.board_size + ' · records no token in the ' + esc(DATA.as_of) + ' snapshot</p>' +
       '<dl class="facts">' +
       fact('Implied launch value', money(r.implied_value_usd)) +
+      fact('Value range, peer p25–p75', money(r.implied_low_usd) + ' – ' + money(r.implied_high_usd)) +
       fact('Launch readiness', r.readiness.score + ' / 100 · ' + r.readiness.label) +
       fact('Cost to farm', '$' + fc.total_cost_usd + ' all-in') +
       fact('TVL', money(r.tvl_usd)) +
@@ -219,15 +279,34 @@
       factor('Track record', m.track_multiplier, ageText(r.age_days) + ' run with no token: a record, and a launch growing overdue') +
       factor('Breadth', m.breadth_multiplier, r.chains.length + ' chain' + (r.chains.length === 1 ? '' : 's') + ' of distribution a launch would inherit') +
       '</div>' +
+      '<div class="factors"><h3>Launch readiness, piece by piece</h3>' +
+      '<div class="meter"><div class="meter-fill" style="width:' + r.readiness.score + '%"></div></div>' +
+      [['Track record', r.readiness.components.track, 45], ['Momentum', r.readiness.components.momentum, 25], ['Scale', r.readiness.components.scale, 15], ['Breadth', r.readiness.components.breadth, 15]].map(function (c) {
+        return '<div class="bar-row"><span class="fname">' + c[0] + '</span><div class="bar"><div class="bar-fill" style="width:' + Math.round((c[1] / c[2]) * 100) + '%"></div></div><span class="fval">' + c[1] + ' / ' + c[2] + '</span></div>';
+      }).join('') +
+      '<p><button class="cmp-btn" id="cmpBtn">' + (state.compare.indexOf(r.slug) >= 0 ? 'Remove from comparison' : 'Add to comparison (up to 3)') + '</button></p></div>' +
       '<div class="farm"><h3>Risk flags</h3>' + flags + '</div>' +
       '<div class="farm"><h3>Farm plan — $' + fc.capital_usd + ' capital, $' + fc.setup_gas_usd + ' setup gas, ' + fc.weekly_minutes + ' min a week, ' + fc.hold_days + '-day hold</h3><ol>' +
       r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') +
-      '</ol></div></section>';
+      '</ol></div>' +
+      '<div class="farm"><h3>Week by week</h3><table class="sched"><thead><tr><th>When</th><th>What</th><th class="num">Cost</th><th class="num">Time</th></tr></thead><tbody>' +
+      r.farm_schedule.map(function (s) {
+        return '<tr><td>' + esc(s.week) + '</td><td>' + esc(s.action) + '</td><td class="num">$' + s.cost_usd + '</td><td class="num">' + s.minutes + ' min</td></tr>';
+      }).join('') +
+      '</tbody></table></div></section>';
     app.innerHTML = html;
     document.getElementById('back').addEventListener('click', function () {
       state.detail = null;
       boardView();
       window.scrollTo(0, 0);
+    });
+    var cmp = document.getElementById('cmpBtn');
+    if (cmp) cmp.addEventListener('click', function () {
+      var i = state.compare.indexOf(r.slug);
+      if (i >= 0) state.compare.splice(i, 1);
+      else if (state.compare.length < 3) state.compare.push(r.slug);
+      else { cmp.textContent = 'Comparison is full — clear it from the board first'; return; }
+      detailView(r.slug);
     });
   }
 

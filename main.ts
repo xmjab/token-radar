@@ -1,4 +1,4 @@
-// Token Radar entry (Node 22, standard library only): model "peerline-2".
+// Token Radar entry (Node 22, standard library only): model "peerline-3".
 //
 // Reads the sealed snapshot (/input/snapshot.json, or --input <file|dir>), ranks every genuine
 // pre-token protocol with lib/model.ts, and writes the hand-in to /output:
