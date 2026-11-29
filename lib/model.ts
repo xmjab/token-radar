@@ -98,6 +98,16 @@ export interface BoardRow {
     breadth_multiplier: number;
   };
   farm_steps: string[];
+  readiness: { score: number; label: 'High' | 'Building' | 'Early' };
+  risk_flags: string[];
+  farm_cost: {
+    capital_usd: number;
+    setup_gas_usd: number;
+    weekly_gas_usd: number;
+    weekly_minutes: number;
+    hold_days: number;
+    total_cost_usd: number;
+  };
 }
 
 /** The dashboard's view of one row: everything the board and the detail view render. */
@@ -127,6 +137,7 @@ export interface RadarData {
   early_size: number;
   live_size: number;
   global_peer_multiple: number;
+  categories: { category: string; count: number; median_implied_usd: number; top_slug: string }[];
   rows: RadarRow[];
   live: LiveRow[];
 }
@@ -238,6 +249,36 @@ export function impliedValue(
   };
 }
 
+/**
+ * A launch-readiness score, 0 to 100: how much a launch looks due, separate from what it would
+ * be worth. Track record is worth 45 (full at three years run with no token), momentum 25 (a
+ * 7-day TVL change of -20% scores 0 and +20% scores full), scale 15 (log TVL between the
+ * snapshot's $5M entry floor and $1B), breadth 15 (chains, full at 6). Calibrated so High is
+ * rare on this snapshot (4 of 198): a high score should mean something. Every input is the
+ * snapshot's own.
+ */
+export function readinessFor(p: SnapshotProtocol, age: number | null): { score: number; label: 'High' | 'Building' | 'Early' } {
+  const effectiveAge = age ?? MODEL.unknown_age_days;
+  const track = (Math.min(effectiveAge, 1095) / 1095) * 45;
+  const growth = typeof p.change_7d === 'number' && Number.isFinite(p.change_7d) ? p.change_7d : 0;
+  const momentum = clamp((growth + 20) / 40, 0, 1) * 25;
+  const scale = clamp((Math.log10(Math.max(p.tvl_usd, 1)) - Math.log10(5_000_000)) / (Math.log10(1_000_000_000) - Math.log10(5_000_000)), 0, 1) * 15;
+  const breadth = (Math.min(p.chains.length, 6) / 6) * 15;
+  const score = Math.round(track + momentum + scale + breadth);
+  return { score, label: score >= 70 ? 'High' : score >= 45 ? 'Building' : 'Early' };
+}
+
+/** Honest cautions a reader should see before farming: derived only from the protocol's record. */
+export function riskFlagsFor(p: SnapshotProtocol, age: number | null): string[] {
+  const flags: string[] = [];
+  if (typeof p.change_7d === 'number' && p.change_7d <= -10) flags.push(`TVL falling fast: ${p.change_7d.toFixed(1)}% in 7 days`);
+  if (age !== null && age < 90) flags.push('Tracked under 90 days: little history to judge by');
+  if (age === null) flags.push('Listing date unknown: track record cannot be verified from the snapshot');
+  if (p.chains.length <= 1) flags.push('Single chain only: no cross-chain distribution yet');
+  if (p.tvl_usd < 10_000_000) flags.push('Small TVL: liquidity is likely thin and positions harder to exit');
+  return flags.slice(0, 3);
+}
+
 /** The first chain a protocol names, or a neutral phrase. */
 function chainOf(p: SnapshotProtocol): string {
   return p.chains.length > 0 ? p.chains[0]! : 'its main chain';
@@ -258,6 +299,28 @@ function holdDaysFor(age: number | null): number {
   if (age < 180) return 60;
   if (age < 365) return 45;
   return 30;
+}
+
+/**
+ * What one farm position costs, in the same terms the farm plan states: the capital tier for
+ * the protocol's TVL, the setup gas for its first chain (Ethereum is dearer), the weekly gas
+ * of the repeat action, 15 minutes of upkeep a week, and the hold the plan asks for. The total
+ * is capital plus every gas cost across the hold, so the board can price a farm at a glance.
+ */
+export function farmCostFor(p: SnapshotProtocol, age: number | null): BoardRow['farm_cost'] {
+  const capital = capitalFor(p);
+  const gas = chainOf(p) === 'Ethereum' ? 12 : 3;
+  const weeklyGas = Math.max(1, Math.round(gas / 3));
+  const hold = holdDaysFor(age);
+  const weeks = Math.ceil(hold / 7);
+  return {
+    capital_usd: capital,
+    setup_gas_usd: gas,
+    weekly_gas_usd: weeklyGas,
+    weekly_minutes: 15,
+    hold_days: hold,
+    total_cost_usd: capital + gas + weeklyGas * weeks,
+  };
 }
 
 /** The category's core farming action, in words a reader can follow without a glossary. */
@@ -343,7 +406,29 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
     implied_value_usd: s.implied,
     model: s.model,
     farm_steps: farmSteps(s.p, s.age),
+    readiness: readinessFor(s.p, s.age),
+    risk_flags: riskFlagsFor(s.p, s.age),
+    farm_cost: farmCostFor(s.p, s.age),
   }));
+}
+
+/** The board grouped by category: how many rows, the median implied value, and its top row. */
+export function categorySummary(board: BoardRow[]): RadarData['categories'] {
+  const groups = new Map<string, BoardRow[]>();
+  for (const r of board) {
+    const key = r.category ?? 'Uncategorised';
+    const list = groups.get(key) ?? [];
+    list.push(r);
+    groups.set(key, list);
+  }
+  return [...groups.entries()]
+    .map(([category, rows]) => ({
+      category,
+      count: rows.length,
+      median_implied_usd: Math.round(median(rows.map((r) => r.implied_value_usd))),
+      top_slug: rows[0]!.slug,
+    }))
+    .sort((a, b) => b.count - a.count || (a.category < b.category ? -1 : 1));
 }
 
 /** The live-token protocols, by market cap: the comparison set the peer multiples came from. */
@@ -380,6 +465,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     early_size: board.filter((r) => !r.watchlist).length,
     live_size: live.length,
     global_peer_multiple: round4(peers.global),
+    categories: categorySummary(board),
     rows: board,
     live,
   };

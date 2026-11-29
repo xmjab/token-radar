@@ -1,8 +1,9 @@
 // Token Radar dashboard. Reads window.RADAR (data.js, written beside dashboard/ by main.ts)
-// and renders three views: the ranked board (sortable, filterable), one protocol's detail
-// (its figures, the model's factor breakdown and its farm plan), and the live-token comparison
-// set the peer multiples were measured from. No network: every byte shown is in data.js.
-// Screenshot states: ?view=detail&slug=<slug>, ?category=<name>, ?watch=1, ?q=<text>.
+// and renders three views: the ranked board (sortable, filterable, with one-click presets and
+// a category summary strip), one protocol's detail (its figures, the model's factor breakdown,
+// its risk flags and its farm plan), and the live-token comparison set the peer multiples were
+// measured from. No network: every byte shown is in data.js.
+// Screenshot states: ?view=detail&slug=<slug>, ?category=<name>, ?preset=early, ?watch=1.
 (function () {
   'use strict';
   var DATA = window.RADAR;
@@ -16,10 +17,24 @@
     category: params.get('category') || '',
     chain: params.get('chain') || '',
     watch: params.get('watch') === '1',
+    preset: params.get('preset') || '',
     sortKey: 'rank',
     sortDir: 1,
     detail: params.get('view') === 'detail' ? params.get('slug') : null,
   };
+
+  var PRESETS = [
+    { id: '', label: 'All protocols' },
+    { id: 'early', label: 'Early gems' },
+    { id: 'momentum', label: 'Momentum' },
+    { id: 'established', label: 'Established' },
+  ];
+  function presetOk(r) {
+    if (state.preset === 'early') return !r.watchlist && r.tvl_usd < DATA.floor_usd && r.change_7d != null && r.change_7d >= 3;
+    if (state.preset === 'momentum') return r.change_7d != null && r.change_7d >= 5;
+    if (state.preset === 'established') return r.age_days != null && r.age_days >= 730;
+    return true;
+  }
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -44,6 +59,10 @@
     if (days < 365) return Math.round(days / 30.4) + ' mo';
     return (days / 365).toFixed(1) + ' yrs';
   }
+  function readinessChip(r) {
+    var cls = r.readiness.label === 'High' ? 'r-high' : r.readiness.label === 'Building' ? 'r-building' : 'r-early';
+    return '<span class="rchip ' + cls + '">' + r.readiness.score + ' ' + r.readiness.label + '</span>';
+  }
 
   meta.innerHTML =
     '<div><dt>Snapshot</dt><dd>' + esc(DATA.as_of) + '</dd></div>' +
@@ -65,6 +84,7 @@
   function filtered() {
     var q = state.q.trim().toLowerCase();
     return DATA.rows.filter(function (r) {
+      if (!presetOk(r)) return false;
       if (state.watch && !r.watchlist) return false;
       if (state.category && r.category !== state.category) return false;
       if (state.chain && r.chains.indexOf(state.chain) === -1) return false;
@@ -79,6 +99,8 @@
     tvl: function (r) { return r.tvl_usd; },
     change: function (r) { return r.change_7d == null ? -1e9 : r.change_7d; },
     age: function (r) { return r.age_days == null ? -1 : r.age_days; },
+    readiness: function (r) { return r.readiness.score; },
+    cost: function (r) { return r.farm_cost.total_cost_usd; },
     implied: function (r) { return r.implied_value_usd; },
   };
 
@@ -86,7 +108,25 @@
     return '<section class="model-strip"><h2>How the ranking works — model ' + esc(DATA.model_version) + '</h2>' +
       '<p>Every protocol in the snapshot (758) is audited. The board ranks the 198 that pass the genuine pre-token test: they record no token, and are not a wrapped, staked or bridged product of one that trades. ' +
       'Implied value = <code>TVL x peer multiple x 0.85 launch discount x growth x track x breadth</code>. The peer multiple is the median market-cap/TVL of the traded protocols in the same category, measured from this snapshot (global median x' + DATA.global_peer_multiple + '), so a lending market and a DEX are not priced with the same ruler. ' +
-      'Growth damps one week of TVL momentum, track rewards years run with no token, breadth credits extra chains. Click any row for the full factor breakdown and its farm plan.</p></section>';
+      'Each row also carries a <strong>launch-readiness score</strong> (how due a launch looks, 0-100, from track record, momentum, scale and breadth), the <strong>full cost of farming it</strong>, and any <strong>risk flags</strong> its record earns. Click any row for the factor breakdown and its farm plan.</p></section>';
+  }
+
+  function categoryStrip() {
+    var html = '<section class="catstrip" aria-label="Categories">';
+    DATA.categories.forEach(function (c) {
+      html += '<button class="catchip' + (state.category === c.category ? ' active' : '') + '" data-cat="' + esc(c.category) + '">' +
+        '<span class="catname">' + esc(c.category) + '</span>' +
+        '<span class="catmeta">' + c.count + ' ranked · median ' + money(c.median_implied_usd) + '</span></button>';
+    });
+    return html + '</section>';
+  }
+
+  function presetRow() {
+    var html = '<div class="presets" role="group" aria-label="Quick filters">';
+    PRESETS.forEach(function (p) {
+      html += '<button class="preset' + (state.preset === p.id ? ' active' : '') + '" data-preset="' + p.id + '">' + p.label + '</button>';
+    });
+    return html + '</div>';
   }
 
   function boardView() {
@@ -101,7 +141,7 @@
       var arrow = state.sortKey === k ? (state.sortDir === 1 ? ' ↑' : ' ↓') : '';
       return '<th class="' + (cls || '') + (state.sortKey === k ? ' sorted' : '') + '" data-sort="' + k + '">' + label + arrow + '</th>';
     }
-    var html = modelStrip();
+    var html = modelStrip() + categoryStrip() + presetRow();
     html += '<div class="controls">' +
       '<input type="search" id="q" placeholder="Search name or slug…" value="' + esc(state.q) + '">' +
       '<select id="cat"><option value="">All categories</option>' + categories().map(function (c) {
@@ -117,7 +157,7 @@
     } else {
       html += '<table class="board"><thead><tr>' +
         th('#', 'rank', 'num') + th('Protocol', 'name') + '<th>Category</th><th class="hide-s">Chains</th>' +
-        th('TVL', 'tvl', 'num') + th('7d', 'change', 'num') + th('No-token track', 'age', 'num hide-s') + th('Implied value', 'implied', 'num') +
+        th('TVL', 'tvl', 'num') + th('7d', 'change', 'num') + th('Readiness', 'readiness', 'num') + th('Farm cost', 'cost', 'num hide-s') + th('Implied value', 'implied', 'num') +
         '</tr></thead><tbody>';
       rows.forEach(function (r) {
         html += '<tr data-slug="' + esc(r.slug) + '">' +
@@ -127,7 +167,8 @@
           '<td class="hide-s">' + esc(r.chains.slice(0, 3).join(', ')) + (r.chains.length > 3 ? ' +' + (r.chains.length - 3) : '') + '</td>' +
           '<td class="num">' + money(r.tvl_usd) + '</td>' +
           '<td class="num ' + (r.change_7d == null ? '' : r.change_7d >= 0 ? 'pos' : 'neg') + '">' + pct(r.change_7d) + '</td>' +
-          '<td class="num hide-s">' + ageText(r.age_days) + '</td>' +
+          '<td class="num">' + readinessChip(r) + '</td>' +
+          '<td class="num hide-s">$' + r.farm_cost.total_cost_usd + '<span class="pslug">$' + r.farm_cost.capital_usd + ' capital · ' + r.farm_cost.hold_days + 'd hold</span></td>' +
           '<td class="num implied">' + money(r.implied_value_usd) + '</td></tr>';
       });
       html += '</tbody></table>';
@@ -150,15 +191,21 @@
     DATA.rows.forEach(function (x) { if (x.slug === slug) r = x; });
     if (!r) { boardView(); return; }
     var m = r.model;
+    var fc = r.farm_cost;
     function fact(label, value) { return '<div class="fact"><dt>' + label + '</dt><dd>' + value + '</dd></div>'; }
     function factor(name, val, why) {
       return '<div class="factor"><span class="fname">' + name + '</span><span class="fval">x' + val + '</span><span class="fwhy">' + why + '</span></div>';
     }
+    var flags = r.risk_flags.length === 0
+      ? '<p class="noflags">No risk flags on this record: TVL is not falling fast, it has a verifiable history, and it is not a thin single-chain board.</p>'
+      : '<div class="flags">' + r.risk_flags.map(function (f) { return '<span class="flag">' + esc(f) + '</span>'; }).join('') + '</div>';
     var html = '<section class="detail"><button class="back" id="back">← Back to the board</button>' +
       '<h2>' + esc(r.name) + (r.watchlist ? '<span class="badge">WATCHLIST</span>' : '') + '</h2>' +
       '<p class="sub">' + esc(r.slug) + ' · rank #' + r.rank + ' of ' + DATA.board_size + ' · records no token in the ' + esc(DATA.as_of) + ' snapshot</p>' +
       '<dl class="facts">' +
       fact('Implied launch value', money(r.implied_value_usd)) +
+      fact('Launch readiness', r.readiness.score + ' / 100 · ' + r.readiness.label) +
+      fact('Cost to farm', '$' + fc.total_cost_usd + ' all-in') +
       fact('TVL', money(r.tvl_usd)) +
       fact('TVL change, 7 days', pct(r.change_7d)) +
       fact('Category', esc(r.category || '—')) +
@@ -172,7 +219,8 @@
       factor('Track record', m.track_multiplier, ageText(r.age_days) + ' run with no token: a record, and a launch growing overdue') +
       factor('Breadth', m.breadth_multiplier, r.chains.length + ' chain' + (r.chains.length === 1 ? '' : 's') + ' of distribution a launch would inherit') +
       '</div>' +
-      '<div class="farm"><h3>Farm plan — before any token exists</h3><ol>' +
+      '<div class="farm"><h3>Risk flags</h3>' + flags + '</div>' +
+      '<div class="farm"><h3>Farm plan — $' + fc.capital_usd + ' capital, $' + fc.setup_gas_usd + ' setup gas, ' + fc.weekly_minutes + ' min a week, ' + fc.hold_days + '-day hold</h3><ol>' +
       r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') +
       '</ol></div></section>';
     app.innerHTML = html;
@@ -192,6 +240,16 @@
     if (chain) chain.addEventListener('change', function () { state.chain = chain.value; boardView(); });
     var watch = document.getElementById('watch');
     if (watch) watch.addEventListener('change', function () { state.watch = watch.checked; boardView(); });
+    app.querySelectorAll('[data-preset]').forEach(function (el) {
+      el.addEventListener('click', function () { state.preset = el.getAttribute('data-preset'); boardView(); });
+    });
+    app.querySelectorAll('[data-cat]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var c = el.getAttribute('data-cat');
+        state.category = state.category === c ? '' : c;
+        boardView();
+      });
+    });
     bindRowsAndSort();
   }
   function bindRowsAndSort() {
@@ -210,7 +268,6 @@
       });
     });
   }
-  // Live search re-renders only the table body region by rebuilding the view but keeping focus.
   function refreshTable() {
     var pos = document.getElementById('q');
     var sel = pos ? pos.selectionStart : null;

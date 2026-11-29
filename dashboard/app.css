@@ -59,6 +59,29 @@ main { max-width: 1180px; margin: 0 auto; padding: 20px; }
 .model-strip h2 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.09em; color: var(--teal); }
 .model-strip p { margin: 0; color: #43565f; font-size: 13.5px; }
 .model-strip code { color: var(--teal); background: var(--teal-soft); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+.catstrip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 10px; margin-bottom: 8px; }
+.catchip {
+  flex: 0 0 auto; text-align: left; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 10px; padding: 7px 12px; cursor: pointer; box-shadow: var(--shadow); color: var(--text);
+}
+.catchip:hover { border-color: var(--teal-bright); }
+.catchip.active { background: var(--teal-soft); border-color: var(--teal-bright); }
+.catchip .catname { display: block; font-weight: 700; font-size: 13px; }
+.catchip .catmeta { display: block; color: var(--muted); font-size: 11.5px; }
+.presets { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.preset {
+  background: var(--panel); color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
+  padding: 6px 14px; font-size: 13px; font-weight: 600; cursor: pointer; box-shadow: var(--shadow);
+}
+.preset:hover { color: var(--teal); border-color: var(--teal-bright); }
+.preset.active { background: var(--teal); color: #ffffff; border-color: var(--teal); }
+.rchip { display: inline-block; font-size: 11.5px; font-weight: 700; border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
+.rchip.r-high { background: var(--teal); color: #ffffff; }
+.rchip.r-building { background: var(--amber-soft); color: #7a4d00; border: 1px solid var(--amber); }
+.rchip.r-early { background: #eef1ee; color: var(--muted); border: 1px solid var(--line); }
+.flags { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; }
+.flag { background: #fdeef0; color: #a02438; border: 1px solid #f3c2cb; font-size: 12.5px; font-weight: 600; border-radius: 999px; padding: 3px 11px; }
+.noflags { color: var(--muted); font-size: 13.5px; margin: 0 0 18px; }
 .controls {
   display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px;
 }
